@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<!--
+  Interface web mobile-first do protótipo Bar 5S.
+  Projetada para ser servida diretamente pelo FastAPI em `/` e usada no
+  celular durante o turno para validar estoque, checklist 5S e vendas.
+-->
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bar 5S — Teste de Turno</title>
+  <style>
+    /* Reset básico e tipografia nativa */
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #111317; color: #f3f4f6; padding-bottom: 48px; }
+
+    /* Cabeçalho fixo com navegação por abas */
+    header { background: #1a1e26; padding: 14px 16px; border-bottom: 1px solid #2b313d; position: sticky; top: 0; z-index: 10; }
+    h1 { margin: 0 0 10px 0; font-size: 18px; }
+    .tabs { display: flex; gap: 8px; overflow-x: auto; }
+    .tab-btn { background: #262c38; color: #cbd5e1; border: none; padding: 8px 12px; border-radius: 8px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+    .tab-btn.active { background: #f59e0b; color: #111317; }
+
+    /* Layout principal */
+    .container { padding: 14px 16px; max-width: 900px; margin: 0 auto; }
+    .cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 16px; }
+    .card { background: #1a1e26; border: 1px solid #2b313d; border-radius: 10px; padding: 12px; }
+    .card .num { font-size: 22px; font-weight: 700; margin-top: 4px; }
+    .row-item { background: #1a1e26; border: 1px solid #2b313d; border-radius: 10px; padding: 12px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+
+    /* Etiquetas de status do estoque */
+    .badge { font-size: 11px; padding: 3px 7px; border-radius: 999px; font-weight: 700; display: inline-block; margin-top: 4px; }
+    .ZERADO { background: #7f1d1d; color: #fecaca; }
+    .ABAIXO_MINIMO { background: #78350f; color: #fde68a; }
+    .PARCIAL_PENDENTE { background: #312e81; color: #c7d2fe; }
+    .OK { background: #14532d; color: #bbf7d0; }
+
+    /* Controles de ação e filtros */
+    .actions { display: flex; align-items: center; gap: 6px; }
+    button.mini { background: #2c3442; color: #fff; border: 1px solid #3f4a5e; border-radius: 6px; padding: 6px 10px; font-weight: 700; cursor: pointer; }
+    button.mini.primary { background: #f59e0b; color: #111317; border: none; }
+    select, input { background: #262c38; color: #fff; border: 1px solid #3f4a5e; border-radius: 8px; padding: 8px; }
+    .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .hidden { display: none; }
+    .muted { color: #9ca3af; font-size: 12px; }
+    .drink-box { background: #1a1e26; border: 1px solid #2b313d; border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Bar 5S — Teste no Turno</h1>
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="estoque">Estoque</button>
+      <button class="tab-btn" data-tab="tarefas">Checklist 5S</button>
+      <button class="tab-btn" data-tab="fichas">Fichas & Venda</button>
+      <button class="tab-btn" data-tab="painel">Painel & Log</button>
+    </div>
+  </header>
+
+  <div class="container">
+    <!-- Aba 1: Controle e consulta rápida de estoque -->
+    <section id="tab-estoque">
+      <div class="filters">
+        <select id="filtro-area" onchange="carregarEstoque()">
+          <option value="TODAS">Todas áreas</option>
+          <option value="BAR">BAR</option>
+          <option value="SOFT">SOFT</option>
+          <option value="INSUMOS">INSUMOS</option>
+          <option value="OPERACAO">OPERAÇÃO</option>
+        </select>
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
+          <input type="checkbox" id="filtro-alertas" onchange="carregarEstoque()" /> Só alertas/parciais
+        </label>
+      </div>
+      <div id="lista-estoque"></div>
+    </section>
+
+    <!-- Aba 2: Checklist operacional 5S -->
+    <section id="tab-tarefas" class="hidden">
+      <div id="lista-tarefas"></div>
+    </section>
+
+    <!-- Aba 3: Fichas técnicas e simulação de vendas -->
+    <section id="tab-fichas" class="hidden">
+      <p class="muted">Simule vendas durante o turno para testar o registro e a baixa automática onde houver vínculo com estoque.</p>
+      <div id="lista-drinks"></div>
+    </section>
+
+    <!-- Aba 4: Resumo numérico e log de auditoria -->
+    <section id="tab-painel" class="hidden">
+      <div class="cards" id="cards-resumo"></div>
+      <h3>Últimas movimentações no SQLite</h3>
+      <div id="lista-movs"></div>
+    </section>
+  </div>
+
+  <script>
+    // Controla a troca de abas e dispara o carregamento dos dados da aba selecionada
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        document.querySelectorAll('section').forEach(s => s.classList.add('hidden'));
+        document.getElementById('tab-' + btn.dataset.tab).classList.remove('hidden');
+
+        if (btn.dataset.tab === 'estoque') carregarEstoque();
+        if (btn.dataset.tab === 'tarefas') carregarTarefas();
+        if (btn.dataset.tab === 'fichas') carregarDrinks();
+        if (btn.dataset.tab === 'painel') carregarPainel();
+      });
+    });
+
+    // Busca itens de estoque aplicando os filtros da tela
+    async function carregarEstoque() {
+      const area = document.getElementById('filtro-area').value;
+      const alertas = document.getElementById('filtro-alertas').checked;
+      const res = await fetch(`/api/estoque?area=${encodeURIComponent(area)}&apenas_alertas=${alertas}`);
+      const itens = await res.json();
+      const el = document.getElementById('lista-estoque');
+      el.innerHTML = itens.map(i => `
+        <div class="row-item">
+          <div>
+            <strong>${i.produto}</strong> <span class="muted">(${i.area_planilha} · ${i.setor})</span><br/>
+            <span>Qtd atual: <strong>${i.quantidade === null ? 'PENDENTE/PARCIAL' : i.quantidade}</strong> ${i.unidade}</span>
+            <span class="muted"> | Mín: ${i.estoque_minimo}</span><br/>
+            <span class="badge ${i.status_estoque}">${i.status_estoque}</span>
+          </div>
+          <div class="actions">
+            <button class="mini" onclick="ajustarItem(${i.id}, -0.5)">-0.5</button>
+            <button class="mini" onclick="ajustarItem(${i.id}, 1)">+1</button>
+            <button class="mini" onclick="definirExato(${i.id}, ${i.quantidade ?? 0})">Editar</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    // Envia ajuste incremental/decremental rápido (-0.5, +1, etc.)
+    async function ajustarItem(id, delta) {
+      await fetch(`/api/estoque/${id}/ajustar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ delta, tipo: 'AJUSTE_TURNO', observacao: 'Ajuste rápido no celular' })
+      });
+      carregarEstoque();
+    }
+
+    // Abre prompt para digitar saldo exato (ou deixar vazio para PARCIAL_PENDENTE)
+    async function definirExato(id, atual) {
+      const val = prompt('Nova quantidade (deixe vazio para marcar como pendente/parcial):', atual);
+      if (val === null) return;
+      const quantidade = val.trim() === '' ? null : parseFloat(val.replace(',', '.'));
+      await fetch(`/api/estoque/${id}/quantidade`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ quantidade, observacao: 'Atualização manual no turno' })
+      });
+      carregarEstoque();
+    }
+
+    // Carrega e renderiza as tarefas do checklist 5S
+    async function carregarTarefas() {
+      const res = await fetch('/api/tarefas');
+      const tarefas = await res.json();
+      const el = document.getElementById('lista-tarefas');
+      el.innerHTML = tarefas.map(t => `
+        <div class="row-item">
+          <div>
+            <strong>#${t.codigo_planilha ?? ''} ${t.tarefa}</strong> <span class="muted">(${t.setor} · ${t.quando})</span><br/>
+            <span class="muted">Prazo: ${t.prazo ?? '-'} | Status: ${t.status_prazo ?? '-'} | Última: ${t.ultima_vez ?? '-'}</span>
+          </div>
+          <div class="actions">
+            <button class="mini ${t.feito ? '' : 'primary'}" onclick="toggleTarefa(${t.id}, ${!t.feito})">
+              ${t.feito ? '✓ Feito' : 'Concluir'}
+            </button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    // Alterna o status de conclusão de uma tarefa
+    async function toggleTarefa(id, feito) {
+      await fetch(`/api/tarefas/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ feito, quem_fez: 'FELPS' })
+      });
+      carregarTarefas();
+    }
+
+    // Carrega as fichas técnicas de drinks e seus ingredientes vinculados
+    async function carregarDrinks() {
+      const res = await fetch('/api/drinks');
+      const drinks = await res.json();
+      const el = document.getElementById('lista-drinks');
+      el.innerHTML = drinks.map(d => `
+        <div class="drink-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div>
+              <strong>${d.nome}</strong> <span class="muted">(${d.categoria} · ${d.copo ?? ''})</span>
+            </div>
+            <button class="mini primary" onclick="registrarVenda(${d.id}, '${d.nome.replace(/'/g, "\\'")}')">+1 Venda</button>
+          </div>
+          <p class="muted" style="margin:8px 0;">${d.processo ?? ''}</p>
+          ${d.obs ? `<div class="badge PARCIAL_PENDENTE">${d.obs}</div>` : ''} <ul style="margin:8px 0 0 18px;padding:0;font-size:13px;"> ${d.ingredientes.map(i => `<li>${i.ingrediente_nome}: <strong>${i.quantidade_texto}</strong>${i.estoque_produto ? ` <span class="muted">→ vinculada a ${i.estoque_produto} (saldo: ${i.estoque_qtd} ${i.estoque_unidade})</span>` : ''}</li>`).join('')}
+          </ul>
+        </div>
+      `).join('');
+    }
+
+    // Registra uma venda de teste e exibe as baixas automáticas realizadas no estoque
+    async function registrarVenda(drinkId, produtoNome) {
+      const res = await fetch('/api/vendas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ drink_id: drinkId, produto_nome: produtoNome, quantidade: 1, valor_total: 0, origem: 'TESTE_TURNO' })
+      });
+      const data = await res.json();
+      alert(`Venda #${data.venda_id} registrada!` + (data.baixas_estoque.length ? `\nBaixas: ${JSON.stringify(data.baixas_estoque)}` : ''));
+      carregarDrinks();
+    }
+
+    // Atualiza os cards de resumo e o histórico de movimentações
+    async function carregarPainel() {
+      const res = await fetch('/api/dashboard');
+      const d = await res.json();
+      document.getElementById('cards-resumo').innerHTML = `
+        <div class="card"><div class="muted">Itens Zerados</div><div class="num">${d.estoque.zerados}</div></div>
+        <div class="card"><div class="muted">Abaixo do Mínimo</div><div class="num">${d.estoque.abaixo_minimo}</div></div>
+        <div class="card"><div class="muted">Parciais / Pendentes</div><div class="num">${d.estoque.parciais_pendentes}</div></div>
+        <div class="card"><div class="muted">Vendas de Teste</div><div class="num">${d.vendas_teste.itens_vendidos}</div></div>
+      `;
+      document.getElementById('lista-movs').innerHTML = d.ultimas_movimentacoes.map(m => `
+        <div class="row-item">
+          <div>
+            <strong>${m.produto}</strong> (${m.tipo})<br/>
+            <span class="muted">${m.observacao ?? ''} · ${m.criado_em}</span>
+          </div>
+          <div><strong>${m.delta > 0 ? '+' : ''}${m.delta}</strong> ${m.unidade}</div>
+        </div>
+      `).join('');
+    }
+
+    // Carregamento inicial da tela de estoque
+    carregarEstoque();
+  </script>
+</body>
+</html>
