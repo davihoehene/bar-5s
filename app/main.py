@@ -1,13 +1,15 @@
 """
-Ponto de entrada da API FastAPI e servidor do frontend estático.
+API FastAPI e servidor do frontend estático do projeto Bar 5S.
 
-Reúne:
-- Inicialização automática do banco SQLite e seed inicial das planilhas.
-- Endpoints REST para Estoque, Checklist 5S, Fichas Técnicas, Vendas e Dashboard.
-- Entrega da interface web mobile-first em `/`.
+Inclui:
+- Inicialização do banco SQLite e seed inicial baseado nas planilhas.
+- Cadastro e atualização de estoque com estoque mínimo e ajustes de 0.5 / +1.
+- Checklist 5S com frequência configurável em dias, reagendamento ao concluir
+  e cálculo do semáforo (Verde = concluída, Vermelho = atrasada, Amarelo = no prazo/alerta).
+- Fichas técnicas e registro de vendas com baixa automática em insumos vinculados.
 """
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -18,41 +20,105 @@ from fastapi.staticfiles import StaticFiles
 from app.database import get_connection, init_db
 from app.models import (
     AjusteEstoqueInput,
+    AtualizarTarefaInput,
     CriarItemEstoqueInput,
+    CriarTarefaInput,
     DefinirQuantidadeInput,
     RegistrarVendaInput,
-    ToggleTarefaInput,
 )
 
-# Instância principal da aplicação (documentação automática em /docs e /redoc)
+# Instância principal da aplicação FastAPI
 app = FastAPI(
     title="Bar 5S - Operação & Estoque",
-    description="API de prototipagem para padronização, estoque, checklist 5S e vendas de bar.",
-    version="0.1.0",
+    description="Aplicação para gestão 5S, estoque por setor, recorrência de tarefas e fichas técnicas.",
+    version="0.2.0",
 )
 
-# Configuração da pasta de arquivos estáticos (HTML/CSS/JS)
+# Diretório de arquivos estáticos (HTML/CSS/JS) dentro de `app/static`
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 def now_iso() -> str:
-    """Retorna o timestamp atual formatado em `YYYY-MM-DD HH:MM:SS`."""
+    """Retorna data e hora atuais formatadas como `YYYY-MM-DD HH:MM:SS`."""
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _parse_prazo_data(prazo_str: Optional[str], ref_date: date) -> Optional[date]:
+    """
+    Converte strings de prazo (`DD/MM`, `DD/MM/YYYY` ou `YYYY-MM-DD`) em `date`.
+    Quando o prazo vem sem ano (ex.: `15/12` ou `17/12`), assume o ano da data
+    de referência (`ref_date`).
+    """
+    if not prazo_str:
+        return None
+    texto = prazo_str.strip()
+    if not texto:
+        return None
+
+    for fmt in ("%d/%m/%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(texto, fmt).date()
+        except ValueError:
+            continue
+
+    try:
+        dt_curto = datetime.strptime(texto, "%d/%m")
+        return date(ref_date.year, dt_curto.month, dt_curto.day)
+    except ValueError:
+        return None
+
+
+def _calcular_semaforo_tarefa(tarefa: dict, hoje: date) -> dict:
+    """
+    Calcula o status do semáforo para uma tarefa 5S:
+    - `VERDE` (`CONCLUIDA`): tarefa marcada como concluída (`feito == 1`).
+    - `VERMELHO` (`ATRASADA`): não concluída e a data limite já passou (`prazo_dt < hoje`).
+    - `AMARELO` (`PENDENTE_NO_PRAZO`): não concluída e ainda dentro do prazo (ou sem data limite).
+    """
+    feito = bool(tarefa.get("feito"))
+    prazo_efetivo = tarefa.get("proximo_prazo") or tarefa.get("prazo")
+    prazo_dt = _parse_prazo_data(prazo_efetivo, hoje)
+
+    dias_atraso = 0
+    dias_restantes = None
+
+    if prazo_dt is not None:
+        diff = (prazo_dt - hoje).days
+        dias_restantes = diff
+        if diff < 0:
+            dias_atraso = abs(diff)
+
+    if feito:
+        cor = "VERDE"
+        rotulo_semaforo = "CONCLUÍDA"
+    elif prazo_dt is not None and prazo_dt < hoje:
+        cor = "VERMELHO"
+        rotulo_semaforo = f"ATRASADA ({dias_atraso}d)"
+    else:
+        cor = "AMARELO"
+        if dias_restantes == 0:
+            rotulo_semaforo = "VENCE HOJE"
+        elif dias_restantes is not None and dias_restantes > 0:
+            rotulo_semaforo = f"NO PRAZO ({dias_restantes}d)"
+        else:
+            rotulo_semaforo = "PENDENTE"
+
+    tarefa["prazo_efetivo"] = prazo_efetivo
+    tarefa["semaforo_cor"] = cor
+    tarefa["semaforo_rotulo"] = rotulo_semaforo
+    tarefa["dias_atraso"] = dias_atraso
+    tarefa["dias_restantes"] = dias_restantes
+    return tarefa
 
 
 def seed_initial_data() -> None:
     """
-    Popula o banco com uma amostra inicial das planilhas do bar caso as tabelas
-    estejam vazias.
-
-    Preserva valores decimais (ex.: 9.5, 0.7), itens zerados (0.0) e itens
-    ainda sem contagem (None -> PARCIAL_PENDENTE).
+    Popula o banco com uma amostra inicial das planilhas caso esteja vazio.
     """
     conn = get_connection()
     cur = conn.cursor()
 
-    # Seed de estoque
     if cur.execute("SELECT COUNT(*) FROM itens_estoque").fetchone()[0] == 0:
         ts = now_iso()
         itens_seed = [
@@ -101,29 +167,27 @@ def seed_initial_data() -> None:
             itens_seed,
         )
 
-    # Seed de tarefas do checklist 5S
     if cur.execute("SELECT COUNT(*) FROM tarefas_5s").fetchone()[0] == 0:
         ts = now_iso()
         tarefas_seed = [
-            (75, "DRINKS", "ESTOQUE BAR", "QUINTA E DOMINGO", 0, "13/12", "FELPS", "FELPS, BUCK, ZÃO", "17/12", "VENCE HOJE", "CRITICA", ts),
-            (76, "DRINKS", "ESTOQUE SOFT", "QUINTA E DOMINGO", 0, "13/12", "FELPS", "FELPS, BUCK, ZÃO", "17/12", "VENCE HOJE", "CRITICA", ts),
-            (77, "DRINKS", "LIMPEZA DOS COOLERS", "SEMANAL", 0, None, None, None, "19/12", "VENCE EM BREVE", "NORMAL", ts),
-            (78, "DRINKS", "LIMPEZA DE SETOR", "SEMANAL", 0, None, None, None, "19/12", "VENCE EM BREVE", "NORMAL", ts),
-            (79, "DRINKS", "ORGANIZAÇÃO DE SETOR", "SEMANAL", 0, None, None, None, "19/12", "VENCE EM BREVE", "NORMAL", ts),
-            (101, "MANUTENÇÃO", "ESTOQUE INSUMOS", "QUINTA E DOMINGO", 0, "13/12", "FELPS", "FELPS, BUCK, ZÃO", "17/12", "VENCE HOJE", "CRITICA", ts),
-            (119, "DRINKS", "CRIAR PADRÃO DE PRODUÇÃO", "ÚNICA", 0, None, None, "FELPS", None, "SEM PRAZO", "ALTA", ts),
-            (120, "DRINKS", "FINALIZAR XAROPE DE POMELO", "ÚNICA", 0, None, None, "FELPS", None, "SEM PRAZO", "ALTA", ts),
+            (75, "DRINKS", "ESTOQUE BAR", "A CADA 3 DIAS", 0, "13/12", "FELPS", "FELPS, BUCK, ZÃO", "17/12", "VENCE HOJE", "CRITICA", 3, None, ts),
+            (76, "DRINKS", "ESTOQUE SOFT", "A CADA 3 DIAS", 0, "13/12", "FELPS", "FELPS, BUCK, ZÃO", "17/12", "VENCE HOJE", "CRITICA", 3, None, ts),
+            (77, "DRINKS", "LIMPEZA DOS COOLERS", "A CADA 7 DIAS", 0, None, None, None, "19/12", "VENCE EM BREVE", "NORMAL", 7, None, ts),
+            (78, "DRINKS", "LIMPEZA DE SETOR", "A CADA 7 DIAS", 0, None, None, None, "19/12", "VENCE EM BREVE", "NORMAL", 7, None, ts),
+            (79, "DRINKS", "ORGANIZAÇÃO DE SETOR", "A CADA 7 DIAS", 0, None, None, None, "19/12", "VENCE EM BREVE", "NORMAL", 7, None, ts),
+            (101, "MANUTENÇÃO", "ESTOQUE INSUMOS", "A CADA 15 DIAS", 0, "13/12", "FELPS", "FELPS, BUCK, ZÃO", "15/12", "ATRASADA", "CRITICA", 15, None, ts),
+            (119, "DRINKS", "CRIAR PADRÃO DE PRODUÇÃO", "ÚNICA", 0, None, None, "FELPS", None, "SEM PRAZO", "ALTA", None, None, ts),
+            (120, "DRINKS", "FINALIZAR XAROPE DE POMELO", "ÚNICA", 0, None, None, "FELPS", None, "SEM PRAZO", "ALTA", None, None, ts),
         ]
         cur.executemany(
             """
             INSERT INTO tarefas_5s
-            (codigo_planilha, setor, tarefa, quando, feito, ultima_vez, quem_fez, divide_com, prazo, status_prazo, emergencia, atualizado_em)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (codigo_planilha, setor, tarefa, quando, feito, ultima_vez, quem_fez, divide_com, prazo, status_prazo, emergencia, frequencia_dias, proximo_prazo, atualizado_em)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             tarefas_seed,
         )
 
-    # Seed de drinks e fichas técnicas (com alguns vínculos de estoque para demonstrar baixa automática)
     if cur.execute("SELECT COUNT(*) FROM drinks").fetchone()[0] == 0:
         drinks_seed = [
             (
@@ -171,7 +235,6 @@ def seed_initial_data() -> None:
             drinks_seed,
         )
 
-        # Recupera IDs para relacionar ingredientes com os drinks e com o estoque
         rabo_id = cur.execute("SELECT id FROM drinks WHERE nome = 'RABO DE TEXUGO'").fetchone()[0]
         macondo_id = cur.execute("SELECT id FROM drinks WHERE nome = 'MACONDO'").fetchone()[0]
         gt_id = cur.execute("SELECT id FROM drinks WHERE nome = 'GIN TÔNICA'").fetchone()[0]
@@ -209,24 +272,24 @@ def seed_initial_data() -> None:
 
 @app.on_event("startup")
 def on_startup() -> None:
-    """Executa a criação das tabelas e o seed inicial ao subir o servidor."""
+    """Inicializa banco, aplica migrações e carrega dados iniciais."""
     init_db()
     seed_initial_data()
 
 
 @app.get("/")
 def serve_frontend():
-    """Serve a página HTML principal para uso no navegador/celular."""
+    """Serve a interface HTML principal em `/`."""
     return FileResponse(STATIC_DIR / "index.html")
 
 
 @app.get("/api/estoque")
 def listar_estoque(
-    area: Optional[str] = Query(default=None, description="Filtra por BAR, SOFT, INSUMOS ou OPERACAO"),
-    setor: Optional[str] = Query(default=None, description="Filtra por setor específico"),
-    apenas_alertas: bool = Query(default=False, description="Quando True, oculta itens com status OK"),
+    area: Optional[str] = Query(default=None),
+    setor: Optional[str] = Query(default=None),
+    apenas_alertas: bool = Query(default=False),
 ):
-    """Lista os itens de estoque calculando dinamicamente o `status_estoque`."""
+    """Lista itens de estoque com status calculado (`ZERADO`, `ABAIXO_MINIMO`, `PARCIAL_PENDENTE`, `OK`)."""
     conn = get_connection()
     query = "SELECT * FROM itens_estoque WHERE 1=1"
     params = []
@@ -247,7 +310,6 @@ def listar_estoque(
         qtd = item["quantidade"]
         minimo = item["estoque_minimo"] or 0
 
-        # Regra de classificação visual e de alerta
         if qtd is None:
             status = "PARCIAL_PENDENTE"
         elif qtd <= 0:
@@ -267,7 +329,7 @@ def listar_estoque(
 
 @app.post("/api/estoque")
 def criar_item_estoque(payload: CriarItemEstoqueInput):
-    """Cadastra um novo item no banco de estoque."""
+    """Insere um novo item no estoque já com `estoque_minimo` definido pelo bar."""
     conn = get_connection()
     ts = now_iso()
     cur = conn.cursor()
@@ -278,12 +340,12 @@ def criar_item_estoque(payload: CriarItemEstoqueInput):
         VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            payload.area_planilha.upper(),
-            payload.setor.upper(),
+            payload.area_planilha.strip().upper(),
+            payload.setor.strip().upper(),
             payload.produto.strip(),
             payload.quantidade,
             payload.unidade.strip(),
-            payload.estoque_minimo,
+            round(max(0.0, payload.estoque_minimo), 3),
             ts,
         ),
     )
@@ -296,7 +358,7 @@ def criar_item_estoque(payload: CriarItemEstoqueInput):
 
 @app.post("/api/estoque/{item_id}/ajustar")
 def ajustar_estoque(item_id: int, payload: AjusteEstoqueInput):
-    """Aplica um ajuste relativo (`delta`) ao saldo atual e registra no histórico."""
+    """Aplica ajuste escalonado (-0.5, +0.5, +1, etc.) e grava histórico de movimentação."""
     conn = get_connection()
     row = conn.execute("SELECT * FROM itens_estoque WHERE id = ?", (item_id,)).fetchone()
     if not row:
@@ -305,7 +367,6 @@ def ajustar_estoque(item_id: int, payload: AjusteEstoqueInput):
 
     antes = row["quantidade"]
     base = 0.0 if antes is None else float(antes)
-    # Impede saldo negativo no estoque físico
     depois = round(max(0.0, base + payload.delta), 3)
     ts = now_iso()
 
@@ -329,7 +390,7 @@ def ajustar_estoque(item_id: int, payload: AjusteEstoqueInput):
 
 @app.put("/api/estoque/{item_id}/quantidade")
 def definir_quantidade(item_id: int, payload: DefinirQuantidadeInput):
-    """Sobrescreve o saldo exato de um item (ou define None para marcar como pendente)."""
+    """Atualiza quantidade exata (ou `None` para parcial/pendente) e/ou `estoque_minimo`."""
     conn = get_connection()
     row = conn.execute("SELECT * FROM itens_estoque WHERE id = ?", (item_id,)).fetchone()
     if not row:
@@ -338,7 +399,7 @@ def definir_quantidade(item_id: int, payload: DefinirQuantidadeInput):
 
     antes = row["quantidade"]
     depois = None if payload.quantidade is None else round(max(0.0, payload.quantidade), 3)
-    novo_minimo = row["estoque_minimo"] if payload.estoque_minimo is None else max(0.0, payload.estoque_minimo)
+    novo_minimo = row["estoque_minimo"] if payload.estoque_minimo is None else round(max(0.0, payload.estoque_minimo), 3)
     ts = now_iso()
 
     conn.execute(
@@ -366,44 +427,119 @@ def definir_quantidade(item_id: int, payload: DefinirQuantidadeInput):
 
 @app.get("/api/tarefas")
 def listar_tarefas():
-    """Retorna as tarefas 5S ordenadas com pendentes primeiro."""
+    """Retorna as tarefas 5S com cálculo de semáforo (`VERDE`, `AMARELO`, `VERMELHO`)."""
     conn = get_connection()
     rows = [dict(r) for r in conn.execute("SELECT * FROM tarefas_5s ORDER BY feito ASC, id ASC").fetchall()]
     conn.close()
-    return rows
+
+    hoje = datetime.now().date()
+    return [_calcular_semaforo_tarefa(t, hoje) for t in rows]
+
+
+@app.post("/api/tarefas")
+def criar_tarefa(payload: CriarTarefaInput):
+    """Cria uma nova tarefa 5S com recorrência opcional em dias."""
+    conn = get_connection()
+    ts = now_iso()
+    freq = payload.frequencia_dias if (payload.frequencia_dias and payload.frequencia_dias > 0) else None
+    quando_texto = payload.quando.strip() if payload.quando else (f"A CADA {freq} DIAS" if freq else "ÚNICA")
+
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO tarefas_5s
+        (codigo_planilha, setor, tarefa, quando, feito, ultima_vez, quem_fez, divide_com, prazo, status_prazo, emergencia, frequencia_dias, proximo_prazo, atualizado_em)
+        VALUES (NULL, ?, ?, ?, 0, NULL, ?, ?, ?, NULL, ?, ?, NULL, ?)
+        """,
+        (
+            payload.setor.strip().upper(),
+            payload.tarefa.strip(),
+            quando_texto,
+            payload.quem_fez,
+            payload.divide_com,
+            payload.prazo.strip() if payload.prazo else None,
+            payload.emergencia.strip().upper(),
+            freq,
+            ts,
+        ),
+    )
+    novo_id = cur.lastrowid
+    conn.commit()
+    row = dict(conn.execute("SELECT * FROM tarefas_5s WHERE id = ?", (novo_id,)).fetchone())
+    conn.close()
+    return _calcular_semaforo_tarefa(row, datetime.now().date())
 
 
 @app.patch("/api/tarefas/{tarefa_id}")
-def atualizar_tarefa(tarefa_id: int, payload: ToggleTarefaInput):
-    """Marca ou desmarca uma tarefa 5S como concluída e atualiza a data de execução."""
+def atualizar_tarefa(tarefa_id: int, payload: AtualizarTarefaInput):
+    """
+    Atualiza a tarefa 5S:
+    - Quando `feito=True` e há `frequencia_dias > 0`: calcula o próximo prazo
+      somando `frequencia_dias` à data atual, atualiza `ultima_vez` e mantém
+      o ciclo recorrente visível para o próximo período.
+    - Permite também alterar `frequencia_dias` e `prazo` manualmente.
+    """
     conn = get_connection()
     row = conn.execute("SELECT * FROM tarefas_5s WHERE id = ?", (tarefa_id,)).fetchone()
     if not row:
         conn.close()
         raise HTTPException(status_code=404, detail="Tarefa não encontrada")
 
-    feito_int = 1 if payload.feito else 0
-    hoje_str = datetime.now().strftime("%d/%m")
-    ultima_vez = hoje_str if payload.feito else row["ultima_vez"]
+    hoje_dt = datetime.now().date()
     ts = now_iso()
+
+    freq_atual = row["frequencia_dias"]
+    if payload.frequencia_dias is not None:
+        freq_atual = payload.frequencia_dias if payload.frequencia_dias > 0 else None
+
+    prazo_atual = payload.prazo if payload.prazo is not None else row["prazo"]
+    proximo_prazo = row["proximo_prazo"]
+    ultima_vez = row["ultima_vez"]
+    feito_int = row["feito"]
+
+    quando_atual = payload.quando if payload.quando is not None else row["quando"]
+    if payload.frequencia_dias is not None and payload.quando is None:
+        quando_atual = f"A CADA {freq_atual} DIAS" if freq_atual else "ÚNICA"
+
+    if payload.feito is not None:
+        if payload.feito:
+            feito_int = 1
+            ultima_vez = hoje_dt.strftime("%d/%m")
+            if freq_atual:
+                prox_dt = hoje_dt + timedelta(days=freq_atual)
+                proximo_prazo = prox_dt.strftime("%d/%m/%Y")
+                prazo_atual = prox_dt.strftime("%d/%m")
+        else:
+            feito_int = 0
 
     conn.execute(
         """
         UPDATE tarefas_5s
-        SET feito = ?, ultima_vez = ?, quem_fez = ?, atualizado_em = ?
+        SET feito = ?, ultima_vez = ?, quem_fez = ?, prazo = ?, quando = ?,
+            frequencia_dias = ?, proximo_prazo = ?, atualizado_em = ?
         WHERE id = ?
         """,
-        (feito_int, ultima_vez, payload.quem_fez or row["quem_fez"], ts, tarefa_id),
+        (
+            feito_int,
+            ultima_vez,
+            payload.quem_fez or row["quem_fez"],
+            prazo_atual,
+            quando_atual,
+            freq_atual,
+            proximo_prazo,
+            ts,
+            tarefa_id,
+        ),
     )
     conn.commit()
     atualizada = dict(conn.execute("SELECT * FROM tarefas_5s WHERE id = ?", (tarefa_id,)).fetchone())
     conn.close()
-    return atualizada
+    return _calcular_semaforo_tarefa(atualizada, hoje_dt)
 
 
 @app.get("/api/drinks")
 def listar_drinks():
-    """Retorna todas as fichas técnicas acompanhadas de seus ingredientes e saldos vinculados."""
+    """Retorna fichas técnicas e ingredientes com saldos vinculados."""
     conn = get_connection()
     drinks = [dict(d) for d in conn.execute("SELECT * FROM drinks ORDER BY categoria, nome").fetchall()]
     for d in drinks:
@@ -426,12 +562,7 @@ def listar_drinks():
 
 @app.post("/api/vendas")
 def registrar_venda(payload: RegistrarVendaInput):
-    """
-    Registra uma venda e executa a baixa automática nos insumos vinculados.
-
-    A conversão de unidade (ex.: ml da dose para garrafa de 700ml, 1L ou 5L)
-    é feita automaticamente quando há correspondência configurada.
-    """
+    """Registra venda e executa baixa automática em ingredientes vinculados."""
     conn = get_connection()
     ts = now_iso()
     cur = conn.cursor()
@@ -500,7 +631,7 @@ def registrar_venda(payload: RegistrarVendaInput):
 
 @app.get("/api/dashboard")
 def resumo_dashboard():
-    """Agrupa indicadores de estoque, checklist 5S, vendas e últimas movimentações."""
+    """Retorna métricas de estoque, semáforo de tarefas 5S, vendas e últimas movimentações."""
     conn = get_connection()
     itens = [dict(r) for r in conn.execute("SELECT * FROM itens_estoque").fetchall()]
     zerados = sum(1 for i in itens if i["quantidade"] is not None and i["quantidade"] <= 0)
@@ -511,8 +642,11 @@ def resumo_dashboard():
     )
     parciais = sum(1 for i in itens if i["quantidade"] is None)
 
-    tarefas_pendentes = conn.execute("SELECT COUNT(*) FROM tarefas_5s WHERE feito = 0").fetchone()[0]
-    tarefas_feitas = conn.execute("SELECT COUNT(*) FROM tarefas_5s WHERE feito = 1").fetchone()[0]
+    hoje = datetime.now().date()
+    tarefas_calc = [_calcular_semaforo_tarefa(dict(t), hoje) for t in conn.execute("SELECT * FROM tarefas_5s").fetchall()]
+    vermelhas = sum(1 for t in tarefas_calc if t["semaforo_cor"] == "VERMELHO")
+    amarelas = sum(1 for t in tarefas_calc if t["semaforo_cor"] == "AMARELO")
+    verdes = sum(1 for t in tarefas_calc if t["semaforo_cor"] == "VERDE")
 
     vendas_row = conn.execute(
         "SELECT COALESCE(SUM(quantidade), 0) AS itens_vendidos, COALESCE(SUM(valor_total), 0) AS faturamento FROM vendas_registro"
@@ -539,8 +673,9 @@ def resumo_dashboard():
             "parciais_pendentes": parciais,
         },
         "tarefas_5s": {
-            "pendentes": tarefas_pendentes,
-            "concluidas": tarefas_feitas,
+            "vermelho_atrasadas": vermelhas,
+            "amarelo_pendentes": amarelas,
+            "verde_concluidas": verdes,
         },
         "vendas_teste": {
             "itens_vendidos": vendas_row["itens_vendidos"],

@@ -1,18 +1,20 @@
 <!DOCTYPE html>
 <!--
   Interface web mobile-first do protótipo Bar 5S.
-  Projetada para ser servida diretamente pelo FastAPI em `/` e usada no
-  celular durante o turno para validar estoque, checklist 5S e vendas.
+  Inclui:
+  - Estoque com ajustes escalonados (-0.5, +0.5, +1), edição de mínimo e aba/formulário para inserir novos itens.
+  - Checklist 5S com recorrência editável em dias, reagendamento ao concluir e semáforo Verde/Amarelo/Vermelho.
+  - Fichas técnicas & simulação de venda + Painel & log de movimentações.
 -->
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Bar 5S — Teste de Turno</title>
+  <title>Bar 5S — Operação & Turno</title>
   <style>
-    /* Reset básico e tipografia nativa */
+    /* Base visual escura de alto contraste para uso em bar */
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body { margin: 0; background: #111317; color: #f3f4f6; padding-bottom: 48px; }
+    body { margin: 0; background: #111317; color: #f3f4f6; padding-bottom: 56px; }
 
     /* Cabeçalho fixo com navegação por abas */
     header { background: #1a1e26; padding: 14px 16px; border-bottom: 1px solid #2b313d; position: sticky; top: 0; z-index: 10; }
@@ -21,26 +23,35 @@
     .tab-btn { background: #262c38; color: #cbd5e1; border: none; padding: 8px 12px; border-radius: 8px; font-weight: 600; cursor: pointer; white-space: nowrap; }
     .tab-btn.active { background: #f59e0b; color: #111317; }
 
-    /* Layout principal */
-    .container { padding: 14px 16px; max-width: 900px; margin: 0 auto; }
+    /* Container e cartões */
+    .container { padding: 14px 16px; max-width: 960px; margin: 0 auto; }
     .cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 16px; }
     .card { background: #1a1e26; border: 1px solid #2b313d; border-radius: 10px; padding: 12px; }
     .card .num { font-size: 22px; font-weight: 700; margin-top: 4px; }
-    .row-item { background: #1a1e26; border: 1px solid #2b313d; border-radius: 10px; padding: 12px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .box-form { background: #1a1e26; border: 1px solid #2b313d; border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
 
-    /* Etiquetas de status do estoque */
-    .badge { font-size: 11px; padding: 3px 7px; border-radius: 999px; font-weight: 700; display: inline-block; margin-top: 4px; }
-    .ZERADO { background: #7f1d1d; color: #fecaca; }
-    .ABAIXO_MINIMO { background: #78350f; color: #fde68a; }
+    /* Linhas de itens e tarefas */
+    .row-item { background: #1a1e26; border: 1px solid #2b313d; border-radius: 10px; padding: 12px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .row-item.semaforo-VERDE { border-left: 6px solid #22c55e; }
+    .row-item.semaforo-AMARELO { border-left: 6px solid #f59e0b; }
+    .row-item.semaforo-VERMELHO { border-left: 6px solid #ef4444; }
+
+    /* Badges de estoque e semáforo */
+    .badge { font-size: 11px; padding: 3px 8px; border-radius: 999px; font-weight: 700; display: inline-block; margin-top: 4px; }
+    .ZERADO, .VERMELHO { background: #7f1d1d; color: #fecaca; }
+    .ABAIXO_MINIMO, .AMARELO { background: #78350f; color: #fde68a; }
     .PARCIAL_PENDENTE { background: #312e81; color: #c7d2fe; }
-    .OK { background: #14532d; color: #bbf7d0; }
+    .OK, .VERDE { background: #14532d; color: #bbf7d0; }
 
-    /* Controles de ação e filtros */
-    .actions { display: flex; align-items: center; gap: 6px; }
-    button.mini { background: #2c3442; color: #fff; border: 1px solid #3f4a5e; border-radius: 6px; padding: 6px 10px; font-weight: 700; cursor: pointer; }
+    /* Controles */
+    .actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    button.mini { background: #2c3442; color: #fff; border: 1px solid #3f4a5e; border-radius: 6px; padding: 6px 10px; font-weight: 700; cursor: pointer; font-size: 12px; }
     button.mini.primary { background: #f59e0b; color: #111317; border: none; }
-    select, input { background: #262c38; color: #fff; border: 1px solid #3f4a5e; border-radius: 8px; padding: 8px; }
-    .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    button.mini.success { background: #22c55e; color: #052e16; border: none; }
+    select, input { background: #262c38; color: #fff; border: 1px solid #3f4a5e; border-radius: 8px; padding: 8px; font-size: 13px; width: 100%; }
+    .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; align-items: center; }
+    .filters select { width: auto; }
     .hidden { display: none; }
     .muted { color: #9ca3af; font-size: 12px; }
     .drink-box { background: #1a1e26; border: 1px solid #2b313d; border-radius: 10px; padding: 14px; margin-bottom: 12px; }
@@ -48,9 +59,10 @@
 </head>
 <body>
   <header>
-    <h1>Bar 5S — Teste no Turno</h1>
+    <h1>Bar 5S — Operação & Turno</h1>
     <div class="tabs">
       <button class="tab-btn active" data-tab="estoque">Estoque</button>
+      <button class="tab-btn" data-tab="inserir">Inserir Itens & 5S</button>
       <button class="tab-btn" data-tab="tarefas">Checklist 5S</button>
       <button class="tab-btn" data-tab="fichas">Fichas & Venda</button>
       <button class="tab-btn" data-tab="painel">Painel & Log</button>
@@ -58,7 +70,7 @@
   </header>
 
   <div class="container">
-    <!-- Aba 1: Controle e consulta rápida de estoque -->
+    <!-- Aba 1: Gestão de estoque, ajustes escalonados e edição de estoque mínimo -->
     <section id="tab-estoque">
       <div class="filters">
         <select id="filtro-area" onchange="carregarEstoque()">
@@ -69,24 +81,65 @@
           <option value="OPERACAO">OPERAÇÃO</option>
         </select>
         <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
-          <input type="checkbox" id="filtro-alertas" onchange="carregarEstoque()" /> Só alertas/parciais
+          <input type="checkbox" id="filtro-alertas" onchange="carregarEstoque()" style="width:auto;" /> Só alertas/parciais
         </label>
       </div>
       <div id="lista-estoque"></div>
     </section>
 
-    <!-- Aba 2: Checklist operacional 5S -->
+    <!-- Aba 2: Inserção de novos produtos/cachaças com mínimo e novas tarefas recorrentes -->
+    <section id="tab-inserir" class="hidden">
+      <div class="box-form">
+        <h3 style="margin:0 0 6px 0;">Novo Produto / Cachaça / Insumo</h3>
+        <p class="muted" style="margin:0;">Defina o setor, a quantidade inicial (ou deixe vazio para parcial) e o estoque mínimo do bar.</p>
+        <form id="form-novo-item" class="form-grid" onsubmit="criarItem(event)">
+          <select id="novo-area" required>
+            <option value="BAR">BAR</option>
+            <option value="SOFT">SOFT</option>
+            <option value="INSUMOS">INSUMOS</option>
+            <option value="OPERACAO">OPERAÇÃO</option>
+          </select>
+          <input id="novo-setor" type="text" placeholder="Setor (ex.: CACHAÇA)" value="CACHAÇA" required />
+          <input id="novo-produto" type="text" placeholder="Nome do produto (ex.: Cachaça X)" required />
+          <input id="novo-qtd" type="number" step="0.1" placeholder="Qtd inicial (vazio = parcial)" />
+          <input id="novo-unidade" type="text" placeholder="Unidade (ex.: GARRAFA, 1L)" value="GARRAFA" required />
+          <input id="novo-minimo" type="number" step="0.1" placeholder="Estoque mínimo do bar" value="1" required />
+          <button type="submit" class="mini primary" style="padding:10px;">Salvar Produto</button>
+        </form>
+      </div>
+
+      <div class="box-form">
+        <h3 style="margin:0 0 6px 0;">Nova Tarefa 5S com Recorrência</h3>
+        <p class="muted" style="margin:0;">Configure a frequência em dias (ex.: 3, 15) para o sistema reagendar e aplicar o semáforo.</p>
+        <form id="form-nova-tarefa" class="form-grid" onsubmit="criarTarefa(event)">
+          <input id="tar-setor" type="text" placeholder="Setor (ex.: DRINKS)" value="DRINKS" required />
+          <input id="tar-nome" type="text" placeholder="Nome da tarefa" required />
+          <input id="tar-prazo" type="text" placeholder="Prazo inicial (ex.: 17/12)" />
+          <input id="tar-freq" type="number" min="1" placeholder="Repetir a cada X dias (ex.: 15)" />
+          <input id="tar-resp" type="text" placeholder="Responsável (ex.: FELPS)" value="FELPS" />
+          <select id="tar-emergencia">
+            <option value="NORMAL">Emergência: NORMAL</option>
+            <option value="ALTA">Emergência: ALTA</option>
+            <option value="CRITICA">Emergência: CRÍTICA</option>
+          </select>
+          <button type="submit" class="mini primary" style="padding:10px;">Salvar Tarefa</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- Aba 3: Checklist 5S recorrente com semáforo Verde / Amarelo / Vermelho -->
     <section id="tab-tarefas" class="hidden">
+      <p class="muted">Verde = concluída | Amarelo = pendente dentro do prazo | Vermelho = prazo vencido (em atraso).</p>
       <div id="lista-tarefas"></div>
     </section>
 
-    <!-- Aba 3: Fichas técnicas e simulação de vendas -->
+    <!-- Aba 4: Fichas técnicas e registro de vendas -->
     <section id="tab-fichas" class="hidden">
-      <p class="muted">Simule vendas durante o turno para testar o registro e a baixa automática onde houver vínculo com estoque.</p>
+      <p class="muted">Registre vendas para testar a gravação e a baixa automática onde houver ingrediente vinculado.</p>
       <div id="lista-drinks"></div>
     </section>
 
-    <!-- Aba 4: Resumo numérico e log de auditoria -->
+    <!-- Aba 5: Resumo e log de movimentações -->
     <section id="tab-painel" class="hidden">
       <div class="cards" id="cards-resumo"></div>
       <h3>Últimas movimentações no SQLite</h3>
@@ -95,7 +148,7 @@
   </div>
 
   <script>
-    // Controla a troca de abas e dispara o carregamento dos dados da aba selecionada
+    // Alterna entre as abas da aplicação e recarrega os dados correspondentes
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -110,7 +163,7 @@
       });
     });
 
-    // Busca itens de estoque aplicando os filtros da tela
+    // Busca itens de estoque com filtros ativos
     async function carregarEstoque() {
       const area = document.getElementById('filtro-area').value;
       const alertas = document.getElementById('filtro-alertas').checked;
@@ -121,63 +174,129 @@
         <div class="row-item">
           <div>
             <strong>${i.produto}</strong> <span class="muted">(${i.area_planilha} · ${i.setor})</span><br/>
-            <span>Qtd atual: <strong>${i.quantidade === null ? 'PENDENTE/PARCIAL' : i.quantidade}</strong> ${i.unidade}</span>
-            <span class="muted"> | Mín: ${i.estoque_minimo}</span><br/>
+            <span>Qtd: <strong>${i.quantidade === null ? 'PENDENTE/PARCIAL' : i.quantidade}</strong> ${i.unidade}</span>
+            <span class="muted"> | Mín: <strong>${i.estoque_minimo}</strong></span><br/>
             <span class="badge ${i.status_estoque}">${i.status_estoque}</span>
           </div>
           <div class="actions">
             <button class="mini" onclick="ajustarItem(${i.id}, -0.5)">-0.5</button>
+            <button class="mini" onclick="ajustarItem(${i.id}, 0.5)">+0.5</button>
             <button class="mini" onclick="ajustarItem(${i.id}, 1)">+1</button>
-            <button class="mini" onclick="definirExato(${i.id}, ${i.quantidade ?? 0})">Editar</button>
+            <button class="mini" onclick="editarQtdEMinimo(${i.id}, ${i.quantidade ?? ''}, ${i.estoque_minimo})">Qtd / Mín</button>
           </div>
         </div>
       `).join('');
     }
 
-    // Envia ajuste incremental/decremental rápido (-0.5, +1, etc.)
+    // Aplica ajuste rápido de -0.5, +0.5 ou +1
     async function ajustarItem(id, delta) {
       await fetch(`/api/estoque/${id}/ajustar`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ delta, tipo: 'AJUSTE_TURNO', observacao: 'Ajuste rápido no celular' })
+        body: JSON.stringify({ delta, tipo: 'AJUSTE_TURNO', observacao: `Ajuste rápido (${delta > 0 ? '+' : ''}${delta})` })
       });
       carregarEstoque();
     }
 
-    // Abre prompt para digitar saldo exato (ou deixar vazio para PARCIAL_PENDENTE)
-    async function definirExato(id, atual) {
-      const val = prompt('Nova quantidade (deixe vazio para marcar como pendente/parcial):', atual);
-      if (val === null) return;
-      const quantidade = val.trim() === '' ? null : parseFloat(val.replace(',', '.'));
+    // Permite editar a quantidade exata (ou deixar vazio para parcial) e o estoque mínimo do item
+    async function editarQtdEMinimo(id, qtdAtual, minAtual) {
+      const qtdStr = prompt('Nova quantidade (deixe vazio para pendente/parcial):', qtdAtual === '' ? '' : qtdAtual);
+      if (qtdStr === null) return;
+      const minStr = prompt('Novo estoque mínimo definido pelo bar:', minAtual);
+      if (minStr === null) return;
+
+      const quantidade = qtdStr.trim() === '' ? null : parseFloat(qtdStr.replace(',', '.'));
+      const estoque_minimo = parseFloat(minStr.replace(',', '.'));
+
       await fetch(`/api/estoque/${id}/quantidade`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ quantidade, observacao: 'Atualização manual no turno' })
+        body: JSON.stringify({
+          quantidade,
+          estoque_minimo: Number.isNaN(estoque_minimo) ? minAtual : estoque_minimo,
+          observacao: 'Atualização de quantidade/mínimo no turno'
+        })
       });
       carregarEstoque();
     }
 
-    // Carrega e renderiza as tarefas do checklist 5S
+    // Insere novo produto/cachaça no estoque
+    async function criarItem(event) {
+      event.preventDefault();
+      const qtdRaw = document.getElementById('novo-qtd').value.trim();
+      const payload = {
+        area_planilha: document.getElementById('novo-area').value,
+        setor: document.getElementById('novo-setor').value,
+        produto: document.getElementById('novo-produto').value,
+        quantidade: qtdRaw === '' ? null : parseFloat(qtdRaw.replace(',', '.')),
+        unidade: document.getElementById('novo-unidade').value,
+        estoque_minimo: parseFloat(document.getElementById('novo-minimo').value || '0')
+      };
+
+      const res = await fetch('/api/estoque', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (res.ok) {
+        document.getElementById('novo-produto').value = '';
+        document.getElementById('novo-qtd').value = '';
+        alert('Item inserido no estoque!');
+      }
+    }
+
+    // Cria nova tarefa 5S com recorrência opcional em dias
+    async function criarTarefa(event) {
+      event.preventDefault();
+      const freqRaw = document.getElementById('tar-freq').value.trim();
+      const prazoRaw = document.getElementById('tar-prazo').value.trim();
+      const payload = {
+        setor: document.getElementById('tar-setor').value,
+        tarefa: document.getElementById('tar-nome').value,
+        prazo: prazoRaw === '' ? null : prazoRaw,
+        frequencia_dias: freqRaw === '' ? null : parseInt(freqRaw, 10),
+        quem_fez: document.getElementById('tar-resp').value || 'FELPS',
+        emergencia: document.getElementById('tar-emergencia').value
+      };
+
+      const res = await fetch('/api/tarefas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (res.ok) {
+        document.getElementById('tar-nome').value = '';
+        document.getElementById('tar-freq').value = '';
+        alert('Tarefa 5S criada!');
+      }
+    }
+
+    // Carrega tarefas 5S com cores de semáforo e edição de frequência em dias
     async function carregarTarefas() {
       const res = await fetch('/api/tarefas');
       const tarefas = await res.json();
       const el = document.getElementById('lista-tarefas');
       el.innerHTML = tarefas.map(t => `
-        <div class="row-item">
+        <div class="row-item semaforo-${t.semaforo_cor}">
           <div>
-            <strong>#${t.codigo_planilha ?? ''} ${t.tarefa}</strong> <span class="muted">(${t.setor} · ${t.quando})</span><br/>
-            <span class="muted">Prazo: ${t.prazo ?? '-'} | Status: ${t.status_prazo ?? '-'} | Última: ${t.ultima_vez ?? '-'}</span>
+            <strong>#${t.codigo_planilha ?? ''} ${t.tarefa}</strong>
+            <span class="badge ${t.semaforo_cor}">${t.semaforo_rotulo}</span><br/>
+            <span class="muted">Setor: ${t.setor} · Frequência: <strong>${t.frequencia_dias ? `A cada ${t.frequencia_dias}d` : t.quando}</strong></span><br/>
+            <span class="muted">Prazo atual: <strong>${t.prazo ?? '-'}</strong> | Última vez: ${t.ultima_vez ?? '-'}</span>
           </div>
           <div class="actions">
-            <button class="mini ${t.feito ? '' : 'primary'}" onclick="toggleTarefa(${t.id}, ${!t.feito})">
-              ${t.feito ? '✓ Feito' : 'Concluir'}
+            <button class="mini ${t.feito ? '' : 'success'}" onclick="toggleTarefa(${t.id}, ${!t.feito})">
+              ${t.feito ? '✓ Concluída' : 'Marcar Concluída'}
+            </button>
+            <button class="mini" onclick="editarFrequenciaTarefa(${t.id}, ${t.frequencia_dias ?? ''}, '${t.prazo ?? ''}')">
+              Freq / Prazo
             </button>
           </div>
         </div>
       `).join('');
     }
 
-    // Alterna o status de conclusão de uma tarefa
+    // Conclui ou reabre tarefa (quando concluída com frequência em dias, gera próximo prazo)
     async function toggleTarefa(id, feito) {
       await fetch(`/api/tarefas/${id}`, {
         method: 'PATCH',
@@ -187,7 +306,26 @@
       carregarTarefas();
     }
 
-    // Carrega as fichas técnicas de drinks e seus ingredientes vinculados
+    // Edita a frequência em dias (ex.: 3, 15) e o prazo da tarefa
+    async function editarFrequenciaTarefa(id, freqAtual, prazoAtual) {
+      const freqStr = prompt('Repetir a cada quantos dias? (ex.: 3, 15, ou vazio para sem frequência):', freqAtual === '' ? '' : freqAtual);
+      if (freqStr === null) return;
+      const prazoStr = prompt('Prazo (ex.: 17/12 ou vazio):', prazoAtual);
+      if (prazoStr === null) return;
+
+      const frequencia_dias = freqStr.trim() === '' ? 0 : parseInt(freqStr.trim(), 10);
+      await fetch(`/api/tarefas/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          frequencia_dias: Number.isNaN(frequencia_dias) ? 0 : frequencia_dias,
+          prazo: prazoStr.trim() === '' ? null : prazoStr.trim()
+        })
+      });
+      carregarTarefas();
+    }
+
+    // Carrega fichas técnicas
     async function carregarDrinks() {
       const res = await fetch('/api/drinks');
       const drinks = await res.json();
@@ -201,13 +339,15 @@
             <button class="mini primary" onclick="registrarVenda(${d.id}, '${d.nome.replace(/'/g, "\\'")}')">+1 Venda</button>
           </div>
           <p class="muted" style="margin:8px 0;">${d.processo ?? ''}</p>
-          ${d.obs ? `<div class="badge PARCIAL_PENDENTE">${d.obs}</div>` : ''} <ul style="margin:8px 0 0 18px;padding:0;font-size:13px;"> ${d.ingredientes.map(i => `<li>${i.ingrediente_nome}: <strong>${i.quantidade_texto}</strong>${i.estoque_produto ? ` <span class="muted">→ vinculada a ${i.estoque_produto} (saldo: ${i.estoque_qtd} ${i.estoque_unidade})</span>` : ''}</li>`).join('')}
+          ${d.obs ? `<div class="badge PARCIAL_PENDENTE">${d.obs}</div>` : ''}
+          <ul style="margin:8px 0 0 18px;padding:0;font-size:13px;">
+            ${d.ingredientes.map(i => `<li>${i.ingrediente_nome}: <strong>${i.quantidade_texto}</strong>${i.estoque_produto ? ` <span class="muted">→ vinculada a ${i.estoque_produto} (saldo: ${i.estoque_qtd} ${i.estoque_unidade})</span>` : ''}</li>`).join('')}
           </ul>
         </div>
       `).join('');
     }
 
-    // Registra uma venda de teste e exibe as baixas automáticas realizadas no estoque
+    // Registra venda de teste
     async function registrarVenda(drinkId, produtoNome) {
       const res = await fetch('/api/vendas', {
         method: 'POST',
@@ -219,15 +359,15 @@
       carregarDrinks();
     }
 
-    // Atualiza os cards de resumo e o histórico de movimentações
+    // Carrega painel com contadores do semáforo, estoque e movimentações
     async function carregarPainel() {
       const res = await fetch('/api/dashboard');
       const d = await res.json();
       document.getElementById('cards-resumo').innerHTML = `
         <div class="card"><div class="muted">Itens Zerados</div><div class="num">${d.estoque.zerados}</div></div>
         <div class="card"><div class="muted">Abaixo do Mínimo</div><div class="num">${d.estoque.abaixo_minimo}</div></div>
-        <div class="card"><div class="muted">Parciais / Pendentes</div><div class="num">${d.estoque.parciais_pendentes}</div></div>
-        <div class="card"><div class="muted">Vendas de Teste</div><div class="num">${d.vendas_teste.itens_vendidos}</div></div>
+        <div class="card"><div class="muted">5S Atrasadas (Vermelho)</div><div class="num">${d.tarefas_5s.vermelho_atrasadas}</div></div>
+        <div class="card"><div class="muted">5S Pendentes (Amarelo)</div><div class="num">${d.tarefas_5s.amarelo_pendentes}</div></div>
       `;
       document.getElementById('lista-movs').innerHTML = d.ultimas_movimentacoes.map(m => `
         <div class="row-item">
@@ -240,7 +380,7 @@
       `).join('');
     }
 
-    // Carregamento inicial da tela de estoque
+    // Carregamento inicial
     carregarEstoque();
   </script>
 </body>
